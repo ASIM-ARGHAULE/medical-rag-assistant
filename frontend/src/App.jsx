@@ -25,41 +25,49 @@ const suggestions = [
 
 function App() {
   const [messages, setMessages] = useState([]);
-  const [question, setQuestion] = useState("");
+  const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  const sendMessage = async (text = question) => {
-    if (!text.trim() || loading) return;
+  const handleSendMessage = async (textOverride) => {
+    if (loading) return;
 
-    const userMessage = {
-      role: "user",
-      content: text,
-    };
+    const question = (textOverride ?? input).trim();
 
-    setMessages((prev) => [...prev, userMessage]);
-    setQuestion("");
+    if (!question) return;
+
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", content: question },
+    ]);
+
+    setInput("");
     setLoading(true);
 
     try {
-      const API_URL = import.meta.env.VITE_API_URL;
-
-      const response = await fetch(`${API_URL}/api/chat`, {
+      const response = await fetch(
+        "http://127.0.0.1:8000/api/chat",
+        {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            question: text,
+            question: question,
           }),
         }
       );
 
-      if (!response.ok) {
-        throw new Error("Failed to get response from server");
-      }
-
       const data = await response.json();
+
+      console.log("API status:", response.status);
+      console.log("API data:", data);
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || `HTTP ${response.status}`
+        );
+      }
 
       setMessages((prev) => [
         ...prev,
@@ -70,12 +78,13 @@ function App() {
         },
       ]);
     } catch (error) {
+      console.error("Chat error:", error);
+
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content:
-            "Unable to connect to the medical assistant. Please check whether the FastAPI server is running.",
+          content: `Connection error: ${error.message}`,
           sources: [],
         },
       ]);
@@ -86,7 +95,7 @@ function App() {
 
   const newChat = () => {
     setMessages([]);
-    setQuestion("");
+    setInput("");
   };
 
   return (
@@ -188,7 +197,8 @@ function App() {
                     <button
                       key={index}
                       className="suggestion-card"
-                      onClick={() => sendMessage(item)}
+                      onClick={() => handleSendMessage(item)}
+                      disabled={loading}
                     >
                       <MessageSquare size={17} />
                       <span>{item}</span>
@@ -284,20 +294,20 @@ function App() {
             className="chat-input"
             onSubmit={(e) => {
               e.preventDefault();
-              sendMessage();
+              handleSendMessage();
             }}
           >
             <input
               type="text"
               placeholder="Ask your medical question..."
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
               disabled={loading}
             />
 
             <button
               type="submit"
-              disabled={loading || !question.trim()}
+              disabled={loading || !input.trim()}
             >
               <Send size={19} />
             </button>

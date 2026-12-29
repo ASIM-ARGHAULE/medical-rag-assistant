@@ -1,8 +1,7 @@
 
 import chromadb
-
 from pathlib import Path
-from fastembed import TextEmbedding
+from sentence_transformers import SentenceTransformer
 
 
 # ==========================================
@@ -15,16 +14,27 @@ DB_PATH = PROJECT_ROOT / "database"
 
 COLLECTION_NAME = "medical_knowledge"
 
-EMBEDDING_MODEL_NAME = (
-    "sentence-transformers/all-MiniLM-L6-v2"
-)
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 
 DEFAULT_TOP_K = 5
 DEFAULT_MIN_SIMILARITY = 0.30
 
 
 # ==========================================
-# CHROMADB CONNECTION
+# LOAD EMBEDDING MODEL
+# ==========================================
+
+print("Loading SentenceTransformer model...")
+
+embedding_model = SentenceTransformer(
+    EMBEDDING_MODEL_NAME
+)
+
+print("Embedding model loaded successfully!")
+
+
+# ==========================================
+# CONNECT TO CHROMADB
 # ==========================================
 
 client = chromadb.PersistentClient(
@@ -35,32 +45,8 @@ collection = client.get_collection(
     name=COLLECTION_NAME
 )
 
-print("Connected to ChromaDB.")
+print("Connected to ChromaDB successfully!")
 print("Total documents:", collection.count())
-
-
-# ==========================================
-# LAZY EMBEDDING MODEL
-# ==========================================
-
-_embedding_model = None
-
-
-def get_embedding_model():
-
-    global _embedding_model
-
-    if _embedding_model is None:
-
-        print("Loading FastEmbed model...")
-
-        _embedding_model = TextEmbedding(
-            model_name=EMBEDDING_MODEL_NAME
-        )
-
-        print("FastEmbed model loaded.")
-
-    return _embedding_model
 
 
 # ==========================================
@@ -68,53 +54,30 @@ def get_embedding_model():
 # ==========================================
 
 def retrieve_documents(
-    query: str,
-    top_k: int = DEFAULT_TOP_K,
-    min_similarity: float = DEFAULT_MIN_SIMILARITY
+    query,
+    top_k=DEFAULT_TOP_K,
+    min_similarity=DEFAULT_MIN_SIMILARITY
 ):
 
-    if not isinstance(query, str) or not query.strip():
-        return []
+    if not query or not isinstance(query, str):
+        raise ValueError("Query must be a non-empty string.")
 
-    if isinstance(top_k, bool):
-        raise ValueError("top_k must be an integer.")
-
-    try:
-        top_k = int(top_k)
-    except (TypeError, ValueError):
-        raise ValueError("top_k must be an integer.")
-
-    if top_k <= 0:
-        raise ValueError(
-            "top_k must be greater than zero."
-        )
-
-    min_similarity = float(min_similarity)
+    if not isinstance(top_k, int) or top_k <= 0:
+        raise ValueError("top_k must be a positive integer.")
 
     if not 0 <= min_similarity <= 1:
-        raise ValueError(
-            "min_similarity must be between 0 and 1."
-        )
-
-    total = collection.count()
-
-    if total == 0:
-        return []
-
-    n_results = min(top_k, total)
-
-    # Load model only when needed
-    model = get_embedding_model()
+        raise ValueError("min_similarity must be between 0 and 1.")
 
     # Generate query embedding
-    query_embedding = list(
-        model.embed([query])
-    )[0].tolist()
+    query_embedding = embedding_model.encode(
+        query,
+        normalize_embeddings=True
+    ).tolist()
 
-    # Search existing ChromaDB vectors
+    # Retrieve documents
     results = collection.query(
         query_embeddings=[query_embedding],
-        n_results=n_results,
+        n_results=min(top_k, collection.count()),
         include=[
             "documents",
             "metadatas",
@@ -122,57 +85,30 @@ def retrieve_documents(
         ]
     )
 
+    retrieved_documents = []
+
     documents = results.get("documents", [[]])[0]
     metadatas = results.get("metadatas", [[]])[0]
     distances = results.get("distances", [[]])[0]
+    ids = results.get("ids", [[]])[0]
 
-    retrieved_documents = []
-
-    for document, metadata, distance in zip(
+    for doc_id, document, metadata, distance in zip(
+        ids,
         documents,
         metadatas,
         distances
     ):
 
-        if not document:
-            continue
-
-        distance = float(distance)
-
         similarity = 1.0 - distance
 
-        if similarity < min_similarity:
-            continue
+        if similarity >= min_similarity:
 
-        retrieved_documents.append({
-            "document": document,
-            "metadata": metadata or {},
-            "distance": distance,
-            "similarity": similarity
-        })
+            retrieved_documents.append({
+                "id": doc_id,
+                "document": document,
+                "metadata": metadata or {},
+                "distance": distance,
+                "similarity": similarity
+            })
 
     return retrieved_documents
-
-
-# ==========================================
-# TEST RETRIEVER
-# ==========================================
-
-if __name__ == "__main__":
-
-    query = "What are the symptoms of diabetes?"
-
-    results = retrieve_documents(
-        query,
-        top_k=5,
-        min_similarity=0.30
-    )
-
-    print("\nRetrieved:", len(results))
-
-    for index, result in enumerate(results, 1):
-
-        print(f"\nDocument {index}")
-        print("Similarity:", result["similarity"])
-        print("Metadata:", result["metadata"])
-        print("Content:", result["document"][:300])
