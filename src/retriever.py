@@ -1,7 +1,8 @@
 
 import chromadb
+
 from pathlib import Path
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding
 
 
 # ==========================================
@@ -14,25 +15,16 @@ DB_PATH = PROJECT_ROOT / "database"
 
 COLLECTION_NAME = "medical_knowledge"
 
-EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+EMBEDDING_MODEL_NAME = (
+    "sentence-transformers/all-MiniLM-L6-v2"
+)
 
 DEFAULT_TOP_K = 5
 DEFAULT_MIN_SIMILARITY = 0.30
 
 
 # ==========================================
-# LOAD EMBEDDING MODEL
-# ==========================================
-
-print("Loading embedding model...")
-
-embedding_model = SentenceTransformer(
-    EMBEDDING_MODEL_NAME
-)
-
-
-# ==========================================
-# CONNECT TO CHROMADB
+# CHROMADB CONNECTION
 # ==========================================
 
 client = chromadb.PersistentClient(
@@ -48,6 +40,30 @@ print("Total documents:", collection.count())
 
 
 # ==========================================
+# LAZY EMBEDDING MODEL
+# ==========================================
+
+_embedding_model = None
+
+
+def get_embedding_model():
+
+    global _embedding_model
+
+    if _embedding_model is None:
+
+        print("Loading FastEmbed model...")
+
+        _embedding_model = TextEmbedding(
+            model_name=EMBEDDING_MODEL_NAME
+        )
+
+        print("FastEmbed model loaded.")
+
+    return _embedding_model
+
+
+# ==========================================
 # DOCUMENT RETRIEVAL
 # ==========================================
 
@@ -60,7 +76,6 @@ def retrieve_documents(
     if not isinstance(query, str) or not query.strip():
         return []
 
-    # Validate top_k
     if isinstance(top_k, bool):
         raise ValueError("top_k must be an integer.")
 
@@ -70,9 +85,10 @@ def retrieve_documents(
         raise ValueError("top_k must be an integer.")
 
     if top_k <= 0:
-        raise ValueError("top_k must be greater than zero.")
+        raise ValueError(
+            "top_k must be greater than zero."
+        )
 
-    # Validate similarity
     min_similarity = float(min_similarity)
 
     if not 0 <= min_similarity <= 1:
@@ -80,22 +96,22 @@ def retrieve_documents(
             "min_similarity must be between 0 and 1."
         )
 
-    # Get collection size
     total = collection.count()
 
     if total == 0:
-        print("No documents found in ChromaDB.")
         return []
 
     n_results = min(top_k, total)
 
-    # Generate embedding
-    query_embedding = embedding_model.encode(
-        query,
-        normalize_embeddings=True
-    ).tolist()
+    # Load model only when needed
+    model = get_embedding_model()
 
-    # Search ChromaDB
+    # Generate query embedding
+    query_embedding = list(
+        model.embed([query])
+    )[0].tolist()
+
+    # Search existing ChromaDB vectors
     results = collection.query(
         query_embeddings=[query_embedding],
         n_results=n_results,
@@ -123,7 +139,6 @@ def retrieve_documents(
 
         distance = float(distance)
 
-        # Cosine distance to cosine similarity
         similarity = 1.0 - distance
 
         if similarity < min_similarity:
@@ -155,9 +170,9 @@ if __name__ == "__main__":
 
     print("\nRetrieved:", len(results))
 
-    for i, result in enumerate(results, 1):
+    for index, result in enumerate(results, 1):
 
-        print(f"\nDocument {i}")
+        print(f"\nDocument {index}")
         print("Similarity:", result["similarity"])
         print("Metadata:", result["metadata"])
         print("Content:", result["document"][:300])
